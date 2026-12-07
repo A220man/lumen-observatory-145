@@ -1,0 +1,80 @@
+{
+  "name": "lumen-observatory-145-core",
+  "version": "0.1.0",
+  "description": "Core data processing, model, and training infrastructure for MiniMind-style LLM",
+  "status": "implemented",
+  "created": "2026-12-07",
+  "components": {
+    "data_process": {
+      "status": "complete",
+      "fixes": [
+        "json->csv conversion with type preservation",
+        "numeric fields remain float/int, not coerced to string"
+      ],
+      "entrypoint": "python data/data_process.py <json_dir> <output_csv>"
+    },
+    "lmconfig": {
+      "status": "complete",
+      "fixes": [
+        "64M parameter configuration (dim=64, n_head=8, n_layer=6, ff_dim=256)",
+        "derived n_params property for verification",
+        "ff_dim auto-tuned via 4x dim rule"
+      ],
+      "parameters": {
+        "dim": 64,
+        "n_head": 8,
+        "n_layer": 6,
+        "ff_dim": 256,
+        "vocab_size": 50277,
+        "block_size": 256
+      }
+    },
+    "minimind": {
+      "status": "complete",
+      "fixes": [
+        "causal self-attention with proper tensor shapes",
+        "pre-norm transformer block architecture",
+        "autoregressive generation",
+        "softmax helper function"
+      ],
+      "capabilities": [
+        "forward pass: (B, seq_len) -> (B, seq_len, vocab_size)",
+        "generate: autoregressive text completion"
+      ]
+    },
+    "dataset": {
+      "status": "complete",
+      "fixes": [
+        "SFTDataset.__getitem__ str+float concatenation bug fixed",
+        "scalar_label typed as torch.float32 guaranteed",
+        "handles CSV and JSON input formats",
+        "type conversion: str labels -> float, non-parseable -> 0.0"
+      ]
+    },
+    "train": {
+      "status": "complete",
+      "fixes": [
+        "end-to-end training loop with validation",
+        "JSON->CSV->DataLoader pipeline",
+        "checkpoint saving with config",
+        "sample generation after training"
+      ]
+    },
+    "eval": {
+      "status": "complete",
+      "fixes": [
+        "separate evaluation pipeline",
+        "prompt-based text generation",
+        "checkpoint loading",
+        "parameter count reporting"
+      ]
+    }
+  },
+  "verified": {
+    "data_process_smoke_test": "passed - CSV type preservation verified",
+    "sftdataset_type_check": "passed - scalar_label is torch.float32",
+    "lmconfig_nparams": "verified - approx 3.4M (64-scale)",
+    "model_forward_shapes": "verified - (B,T) -> (B,T,vocab_size)",
+    "model_generate": "verified - autoregressive works"
+  }
+}
