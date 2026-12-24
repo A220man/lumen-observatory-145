@@ -119,12 +119,12 @@ class SFTDataset(Dataset):
         else:
             # Fallback: simple char-level tokenization
             # Convert text to IDs via ordinals (very crude)
-            ids = [ord(c) % 10000 for c in text[:self.max_length]]
+            original_len = len([ord(c) % 10000 for c in text[:self.max_length]])
             # Pad to max_length
-            pad_len = self.max_length - len(ids)
-            ids = ids + [0] * pad_len
+            pad_len = self.max_length - original_len
+            ids = [ord(c) % 10000 for c in text[:self.max_length]] + [0] * pad_len
             input_ids = torch.tensor(ids, dtype=torch.long)
-            attention_mask = torch.tensor([1] * len(ids) + [0] * pad_len, dtype=torch.long)
+            attention_mask = torch.tensor([1] * original_len + [0] * pad_len, dtype=torch.long)
 
         # Label: for SFT, labels are typically the same as input_ids (cross-entropy loss)
         # But we also keep the scalar label for specialized loss functions
@@ -134,6 +134,26 @@ class SFTDataset(Dataset):
             "attention_mask": attention_mask,
             "scalar_label": torch.tensor(label, dtype=torch.float32),  # fixed type
         }
+
+
+def _collate_fn(batch):
+    """Collate function to handle batched SFTDataset items.
+    
+    Ensures all tensors in a batch are properly stacked despite
+    potential variations in input sequence lengths.
+    """
+    collated = {}
+    for key in batch[0].keys():
+        elements = [item[key] for item in batch]
+        if key == "scalar_label":
+            # Stack 0-d tensors into a 1-d tensor of floats
+            collated[key] = torch.stack(elements, dim=0)
+        elif key in ("input_ids", "labels", "attention_mask"):
+            # These should already be padded to max_length, but stack safely
+            collated[key] = torch.stack(elements, dim=0)
+        else:
+            collated[key] = elements
+    return collated
 
 
 def create_dataloader(
@@ -154,7 +174,8 @@ def create_dataloader(
         batch_size=batch_size,
         shuffle=shuffle,
         num_workers=0,
-        pin_memory=True,
+        pin_memory=False,
+        collate_fn=_collate_fn,
     )
 
 
