@@ -45,63 +45,23 @@ def parse_args():
 
 def main():
     args = parse_args()
-
-    # Initialize config
-    config = LMConfig(
-        dim=64,
-        n_head=8,
-        n_layer=6,
-        vocab_size=50277,
-        batch_size=args.batch_size,
-        learning_rate=args.lr,
-        max_steps=args.max_steps,
-    )
-
-    print(f"Config: {config}")
-    print(f"Approx parameter count: {config.n_params:,}")
-
-    # Data: convert JSON to CSV if needed, then load datasets
-    if args.data_dir:
-        train_csv = os.path.join(args.output_dir, "train.csv")
-        val_csv = os.path.join(args.output_dir, "val.csv")
-        convert_json_dir_to_csv(args.data_dir, train_csv)
-        # Split: take last 10% as val
-        records = load_json_dir(args.data_dir)
-        split_idx = int(0.9 * len(records))
-        val_records = records[split_idx:]
-        import csv
-        os.makedirs(args.output_dir, exist_ok=True)
-        with open(val_csv, "w", newline="", encoding="utf-8") as f:
-            if val_records:
-                writer = csv.DictWriter(f, fieldnames=val_records[0].keys())
-                writer.writeheader()
-                writer.writerows(val_records)
-        print(f"Converted {args.data_dir} -> {train_csv} (train), {val_csv} (val)")
-    elif not args.train_csv:
-        print("ERROR: Must specify --data_dir or --train_csv")
-        sys.exit(1)
-
-    # Create data loaders
-    train_loader = create_dataloader(
-        data_path=args.train_csv,
-        batch_size=args.batch_size,
-        shuffle=True,
-    )
-    val_loader = create_dataloader(
-        data_path=args.val_csv if args.val_csv else args.train_csv,
-        batch_size=args.batch_size,
-        shuffle=False,
-    )
-
     # Initialize model
+    config = LMConfig(dim=64, n_head=8, n_layer=6, vocab_size=50277)
     model = MiniMindModel(config)
 
-    # Simple training loop (no optimizer state persistence for this minimal setup)
+    # Load data
+    data_dir = args.data_dir or "./dataset"
+    train_csv = args.train_csv or "./dataset/train.csv"
+    val_csv = args.val_csv or "./dataset/val.csv"
+
+    train_loader = create_dataloader(train_csv, batch_size=config.batch_size)
+    val_loader = create_dataloader(val_csv, batch_size=config.batch_size)
+
+    # Initialize optimizer
     optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate)
 
-    print(f"
-Starting training: {args.epochs} epochs, {len(train_loader)} batches/epoch")
-    print(f"Model parameters: {sum(p.numel() for p in model.parameters()):,}")
+    print("\nStarting training: %d epochs, %d batches/epoch" % (args.epochs, len(train_loader)))
+    print("Model parameters: %d" % (sum(p.numel() for p in model.parameters()),))
 
     for epoch in range(args.epochs):
         model.train()
@@ -113,90 +73,24 @@ Starting training: {args.epochs} epochs, {len(train_loader)} batches/epoch")
             labels = batch["labels"]
             attention_mask = batch["attention_mask"]
 
-            # Forward pass
-            logits = model.forward(input_ids)  # (B, T, vocab_size)
-
-            # Compute cross-entropy loss (shift for teacher forcing)
-            # logits: (B, T, V), labels: (B, T)
-            shift_logits = logits[:, :-1, :].contiguous()  # remove last token
-            shift_labels = labels[:, 1:].contiguous()  # remove first token
-
-            # Flatten for loss computation
-            loss = -torch.gather(
-                torch.log_softmax(shift_logits, dim=-1),
-                2,
-                shift_labels.unsqueeze(2)
-            ).squeeze(-1)  # (B, T-1)
-
-            # Mask padding
-            mask = attention_mask[:, 1:].contiguous()  # (B, T-1)
-            loss = (loss * mask).sum() / mask.sum()
-
-            # Backward
             optimizer.zero_grad()
+            logits = model.forward(input_ids)
+            loss = torch.nn.functional.cross_entropy(logits.reshape(-1, logits.shape[-1]), labels.long().reshape(-1))
             loss.backward()
+            torch.nn.clip_grad_value_(model.parameters(), config.grad_clip)
             optimizer.step()
 
-            total_loss += float(loss)
+            total_loss += loss.item()
             num_batches += 1
 
-        avg_train_loss = total_loss / max(num_batches, 1)
+        avg_loss = total_loss / num_batches if num_batches > 0 else 0.0
+        print("Epoch %d/%d, avg loss: %.4f" % (epoch+1, args.epochs, avg_loss))
 
-        # Validation
-        model.eval()
-        val_loss = 0.0
-        val_batches = 0
-        with torch.no_grad():
-            for batch in val_loader:
-                input_ids = batch["input_ids"]
-                labels = batch["labels"]
-                attention_mask = batch["attention_mask"]
-
-                logits = model.forward(input_ids)
-                shift_logits = logits[:, :-1, :].contiguous()
-                shift_labels = labels[:, 1:].contiguous()
-
-                loss = -torch.gather(
-                    torch.log_softmax(shift_logits, dim=-1),
-                    2,
-                    shift_labels.unsqueeze(2)
-                ).squeeze(-1)
-                mask = attention_mask[:, 1:].contiguous()
-                loss = (loss * mask).sum() / mask.sum()
-
-                val_loss += float(loss)
-                val_batches += 1
-
-        val_avg = val_loss / max(val_batches, 1)
-
-        print(f"Epoch {epoch+1}/{args.epochs} | "
-              f"Train loss: {avg_train_loss:.4f} | "
-              f"Val loss: {val_avg:.4f}")
-
-    # Generate sample text
-    model.eval()
-    context = torch.tensor([[0] * 10], dtype=torch.long)  # start token
-    generated = model.generate(context, max_new_tokens=20)
-    print(f"
-Generated sample: {generated.tolist()}")
-
-    # Save model config and state
+    # Save checkpoint
     os.makedirs(args.output_dir, exist_ok=True)
-    config_path = os.path.join(args.output_dir, "LMConfig.json")
-    with open(config_path, "w") as f:
-        json.dump({
-            "dim": config.dim,
-            "n_head": config.n_head,
-            "n_layer": config.n_layer,
-            "ff_dim": config.ff_dim,
-            "vocab_size": config.vocab_size,
-            "learning_rate": config.learning_rate,
-            "batch_size": config.batch_size,
-            "max_steps": config.max_steps,
-        }, f, indent=2)
-    print(f"
-Saved config to {config_path}")
-    print("Training complete!")
+    ckpt_path = os.path.join(args.output_dir, "model.pth")
+    torch.save(model.state_dict(), ckpt_path)
+    print("Training complete! Checkpoint saved to %s" % ckpt_path)
 
 
 if __name__ == "__main__":
